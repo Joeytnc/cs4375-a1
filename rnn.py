@@ -30,14 +30,10 @@ class RNN(nn.Module):
         return self.loss(predicted_vector, gold_label)
 
     def forward(self, inputs):
-        # [to fill] obtain hidden layer representation (https://pytorch.org/docs/stable/generated/torch.nn.RNN.html)
-        _, hidden = 
-        # [to fill] obtain output layer representations
-
-        # [to fill] sum over output 
-
-        # [to fill] obtain probability dist.
-
+        output, hidden = self.rnn(inputs)
+        z = self.W(output)  # (T, B, 5)
+        z_sum = z.sum(dim=0)  # (B, 5)
+        predicted_vector = self.softmax(z_sum)
         return predicted_vector
 
 
@@ -79,8 +75,13 @@ if __name__ == "__main__":
     print("========== Vectorizing data ==========")
     model = RNN(50, args.hidden_dim)  # Fill in parameters
     # optimizer = optim.SGD(model.parameters(), lr=0.01, momentum=0.9)
-    optimizer = optim.Adam(model.parameters(), lr=0.01)
+    optimizer = optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
     word_embedding = pickle.load(open('./word_embedding.pkl', 'rb'))
+
+    random.seed(42)
+    torch.manual_seed(42)
+
+    fallback = word_embedding.get('unk', word_embedding.get('UNK'))
 
     stopping_condition = False
     epoch = 0
@@ -107,26 +108,21 @@ if __name__ == "__main__":
             for example_index in range(minibatch_size):
                 input_words, gold_label = train_data[minibatch_index * minibatch_size + example_index]
                 input_words = " ".join(input_words)
-
-                # Remove punctuation
                 input_words = input_words.translate(input_words.maketrans("", "", string.punctuation)).split()
+                input_words = input_words[:300]
+                if not input_words:
+                    input_words = ['unk']
 
-                # Look up word embedding dictionary
-                vectors = [word_embedding[i.lower()] if i.lower() in word_embedding.keys() else word_embedding['unk'] for i in input_words ]
+                arr = np.array([word_embedding.get(i.lower(), fallback) for i in input_words], dtype=np.float32)
+                vectors = torch.from_numpy(arr).view(len(arr), 1, -1)
 
-                # Transform the input into required shape
-                vectors = torch.tensor(vectors).view(len(vectors), 1, -1)
                 output = model(vectors)
+                example_loss = model.compute_Loss(output.view(1, -1), torch.tensor([gold_label]))
 
-                # Get loss
-                example_loss = model.compute_Loss(output.view(1,-1), torch.tensor([gold_label]))
-
-                # Get predicted label
                 predicted_label = torch.argmax(output)
-
                 correct += int(predicted_label == gold_label)
-                # print(predicted_label, gold_label)
                 total += 1
+
                 if loss is None:
                     loss = example_loss
                 else:
@@ -136,7 +132,9 @@ if __name__ == "__main__":
             loss_total += loss.data
             loss_count += 1
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
             optimizer.step()
+
         print(loss_total/loss_count)
         print("Training completed for epoch {}".format(epoch + 1))
         print("Training accuracy for epoch {}: {}".format(epoch + 1, correct / total))
@@ -153,14 +151,20 @@ if __name__ == "__main__":
         for input_words, gold_label in tqdm(valid_data):
             input_words = " ".join(input_words)
             input_words = input_words.translate(input_words.maketrans("", "", string.punctuation)).split()
-            vectors = [word_embedding[i.lower()] if i.lower() in word_embedding.keys() else word_embedding['unk'] for i
-                       in input_words]
+            input_words = input_words[:300]
+            if not input_words:
+                input_words = ['unk']
 
-            vectors = torch.tensor(vectors).view(len(vectors), 1, -1)
-            output = model(vectors)
+            arr = np.array([word_embedding.get(i.lower(), fallback) for i in input_words], dtype=np.float32)
+            vectors = torch.from_numpy(arr).view(len(arr), 1, -1)
+
+            with torch.no_grad():
+                output = model(vectors)
+
             predicted_label = torch.argmax(output)
             correct += int(predicted_label == gold_label)
             total += 1
+
             # print(predicted_label, gold_label)
         print("Validation completed for epoch {}".format(epoch + 1))
         print("Validation accuracy for epoch {}: {}".format(epoch + 1, correct / total))
